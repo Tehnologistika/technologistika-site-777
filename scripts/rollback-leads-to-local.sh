@@ -20,16 +20,28 @@ get() { grep -E "^$1=" "$APP/.env" | tail -1 | cut -d= -f2- || true; }
 export LEADS_API_URL="$(get LEADS_API_URL)" LEADS_ADMIN_TOKEN="$(get LEADS_ADMIN_TOKEN)" LEADS_DB_PATH="$DB"
 
 stopped=0
-restore_service() {
-  if [[ "$stopped" == "1" ]]; then
-    systemctl start "$SERVICE" || true
-    stopped=0
-  fi
-  if [[ -n "${START_CMD:-}" ]]; then
-    bash -c "$START_CMD" || true
+# init — ещё не останавливали
+# stopped_before_switch — служба стоит, код ещё рабочий (яндекс-хранение)
+# switched — код уже локальный; при ошибке приём НЕ поднимаем, иначе дыра в данных
+phase=init
+on_exit() {
+  if [[ "$phase" == "stopped_before_switch" ]]; then
+    echo "Откат не завершён, возвращаю прежний приём" >&2
+    if [[ "$stopped" == "1" ]]; then
+      systemctl start "$SERVICE" || true
+      stopped=0
+    fi
+    if [[ -n "${START_CMD:-}" ]]; then bash -c "$START_CMD" || true; fi
+  elif [[ "$phase" == "switched" ]]; then
+    echo "Вторая выгрузка или проверка не удалась. Приём ОСТАВЛЕН ВЫКЛЮЧЕННЫМ." >&2
+    echo "На Яндексе могут быть заявки, которых ещё нет в SQLite. Не запускайте сайт, пока не повторите выгрузку:" >&2
+    if [[ -n "${STATE:-}" && -f "${STATE}/env" ]]; then
+      echo "  sudo ENV_FILE=$STATE/env LEADS_DB_PATH=$DB bash $HERE/resume-leads-pull.sh" >&2
+      echo "  sudo systemctl start $SERVICE" >&2
+    fi
   fi
 }
-trap restore_service EXIT
+trap on_exit EXIT
 
 pull() {
   if [[ -z "$LEADS_API_URL" ]]; then
@@ -43,9 +55,11 @@ echo "[1/5] Останавливаю приём заявок"
 if [[ "$RESTART" == "1" ]] && command -v systemctl >/dev/null && systemctl list-unit-files "$SERVICE.service" >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE"; then
   systemctl stop "$SERVICE"
   stopped=1
+  phase=stopped_before_switch
   echo "Служба $SERVICE остановлена"
 elif [[ -n "${STOP_CMD:-}" ]]; then
   bash -c "$STOP_CMD"
+  phase=stopped_before_switch
   echo "Приём остановлен командой STOP_CMD"
 else
   echo "Службу не останавливаю (RESTART=$RESTART). Повторная выгрузка подхватит заявки в окне гонки."
@@ -82,13 +96,19 @@ chown root:"$RUN_AS" "$APP/.env.rb" 2>/dev/null || true
 chmod 640 "$APP/.env.rb"
 mv "$APP/.env.rb" "$APP/.env"
 
+phase=switched
 echo "[4/5] Повторная выгрузка (заявки, поступившие после первой)"
+if [[ -n "${FAIL_SECOND_PULL:-}" ]]; then
+  echo "Смоделирован сбой второй выгрузки (FAIL_SECOND_PULL)" >&2
+  exit 7
+fi
 pull
 
 echo "[5/5] Проверки"
 if grep -q -E '^(TELEGRAM_|HTTPS_PROXY|NODE_USE_ENV_PROXY)' "$APP/.env"; then echo "В .env остались настройки Telegram/прокси" >&2; exit 1; fi
 if grep -q 'api\.telegram\.org' "$APP/dist/index.js"; then echo "В коде остался адрес Telegram" >&2; exit 1; fi
 
+phase=done
 trap - EXIT
 if [[ "$stopped" == "1" || "$RESTART" == "1" ]]; then
   if command -v systemctl >/dev/null && systemctl list-unit-files "$SERVICE.service" >/dev/null 2>&1; then

@@ -217,3 +217,14 @@ sudo BACKUP_DIR=/var/backups/technologistika/pre-yandex-<метка> bash script
 6. Текущая версия сохраняется в `yandex-version-<метка>` внутри снимка, служба запускается.
 
 После отката заявки, принятые на Яндексе, видны в админке сайта. Хранилище на Яндексе при этом остаётся нетронутым. Отправка в Telegram не возвращается.
+
+Если вторая выгрузка не удалась (хранилище недоступно уже после смены кода), скрипт оставляет приём выключенным и не запускает службу: в SQLite есть только первая выгрузка, а на Яндексе могут быть более новые заявки. Когда доступ восстановится:
+
+```bash
+sudo ENV_FILE=/var/backups/technologistika/pre-yandex-<метка>/yandex-version-<метка>/env \
+     LEADS_DB_PATH=/var/lib/technologistika-site/leads.sqlite \
+     bash /opt/technologistika-site-releases/bda690b/resume-leads-pull.sh
+sudo systemctl start technologistika-site
+```
+
+Пока служба остановлена, nginx по умолчанию отдаёт 502. Чтобы посетитель видел страницу «заявка не принята, повторите отправку», подключите `deploy/nginx-leads-maintenance-snippet.conf` и файл `deploy/maintenance-leads.html` — это отдельное решение, на рабочий nginx само не ставится. Сама форма, если страница уже открыта, при ошибке `/api/leads` показывает: «Не удалось отправить заявку. Позвоните нам или попробуйте ещё раз.»
