@@ -36,7 +36,14 @@ try {
     );
     added += Number(r.changes);
   }
-  db.exec("COMMIT");
+    const maxId = Number(db.prepare("SELECT coalesce(max(id), 0) AS m FROM leads").get().m);
+    const seq = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'leads'").get();
+    if (seq) {
+      db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'leads' AND seq < ?").run(maxId, maxId);
+    } else if (maxId > 0) {
+      db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('leads', ?)").run(maxId);
+    }
+    db.exec("COMMIT");
 } catch {
   db.exec("ROLLBACK");
   console.error("pull: local write failed, nothing changed");

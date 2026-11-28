@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Откат хранения заявок с Яндекса на локальную SQLite БЕЗ возврата Telegram.
-# 1) забирает заявки с Яндекса в SQLite (при ошибке ничего не меняет);
-# 2) возвращает прежний код сервера из снимка (в нём адрес api.telegram.org заменяется заглушкой);
-# 3) собирает .env из текущего без TELEGRAM_*, прокси и LEADS_*.
-# Запускает оператор: sudo BACKUP_DIR=/var/backups/technologistika/pre-yandex-<stamp> bash scripts/rollback-leads-to-local.sh
+# Порядок: остановить приём → выгрузка → смена кода/.env → повторная выгрузка
+# (заявки, пришедшие после первой, с тем же номером, без дубля) → запуск.
+# При ошибке после остановки службы она запускается снова, код не откатывается назад,
+# если смена ещё не началась. Запуск:
+#   sudo BACKUP_DIR=/var/backups/technologistika/pre-yandex-<метка> bash scripts/rollback-leads-to-local.sh
 set -euo pipefail
 APP=${APP_DIR:-/opt/technologistika-site}
 BK=${BACKUP_DIR:?BACKUP_DIR (снимок с каталогом dist) обязателен}
@@ -15,22 +16,61 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [[ -f "$BK/dist/index.js" && -f "$BK/dist/admin-cli.js" ]] || { echo "В снимке нет dist" >&2; exit 1; }
 get() { grep -E "^$1=" "$APP/.env" | tail -1 | cut -d= -f2- || true; }
 
+# Учётные данные хранилища берём заранее: после смены .env их там уже не будет.
 export LEADS_API_URL="$(get LEADS_API_URL)" LEADS_ADMIN_TOKEN="$(get LEADS_ADMIN_TOKEN)" LEADS_DB_PATH="$DB"
-if [[ -n "$LEADS_API_URL" ]]; then
-  echo "[1/4] Забираю заявки с Яндекса в $DB"
+
+stopped=0
+restore_service() {
+  if [[ "$stopped" == "1" ]]; then
+    systemctl start "$SERVICE" || true
+    stopped=0
+  fi
+  if [[ -n "${START_CMD:-}" ]]; then
+    bash -c "$START_CMD" || true
+  fi
+}
+trap restore_service EXIT
+
+pull() {
+  if [[ -z "$LEADS_API_URL" ]]; then
+    echo "LEADS_API_URL не задан, забирать нечего"
+    return 0
+  fi
   runuser -p -u "$RUN_AS" -- node --experimental-sqlite "$HERE/leads-pull-from-remote.mjs" 2> >(grep -v -i warning >&2)
+}
+
+echo "[1/5] Останавливаю приём заявок"
+if [[ "$RESTART" == "1" ]] && command -v systemctl >/dev/null && systemctl list-unit-files "$SERVICE.service" >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE"; then
+  systemctl stop "$SERVICE"
+  stopped=1
+  echo "Служба $SERVICE остановлена"
+elif [[ -n "${STOP_CMD:-}" ]]; then
+  bash -c "$STOP_CMD"
+  echo "Приём остановлен командой STOP_CMD"
 else
-  echo "[1/4] LEADS_API_URL не задан, забирать нечего"
+  echo "Службу не останавливаю (RESTART=$RESTART). Повторная выгрузка подхватит заявки в окне гонки."
 fi
 
-echo "[2/4] Сохраняю текущую версию для возврата вперёд"
+echo "[2/5] Выгрузка с Яндекса в $DB"
+pull
+
+# Только для проверки гонки: после первой выгрузки можно подать заявку, затем создать этот файл.
+if [[ -n "${PAUSE_AFTER_PULL:-}" ]]; then
+  echo "Пауза после первой выгрузки, жду файл $PAUSE_AFTER_PULL"
+  for _ in $(seq 1 120); do
+    [[ -f "$PAUSE_AFTER_PULL" ]] && break
+    sleep 1
+  done
+  [[ -f "$PAUSE_AFTER_PULL" ]] || { echo "Пауза истекла, файл не появился" >&2; exit 6; }
+fi
+
+echo "[3/5] Сохраняю текущую версию и возвращаю прежний код без Telegram"
 STATE="$BK/yandex-version-$(date -u +%Y%m%dT%H%M%SZ)"
 install -d -m 700 "$STATE"
 cp -a "$APP/dist/index.js" "$APP/dist/admin-cli.js" "$STATE/"
 cp -a "$APP/.env" "$STATE/env"
 chmod 600 "$STATE"/*
 
-echo "[3/4] Возвращаю прежний код без Telegram"
 for f in index.js admin-cli.js; do
   sed 's#api\.telegram\.org#telegram.disabled.invalid#g' "$BK/dist/$f" > "$APP/dist/.$f.rb"
   chown root:"$RUN_AS" "$APP/dist/.$f.rb" 2>/dev/null || true
@@ -42,11 +82,24 @@ chown root:"$RUN_AS" "$APP/.env.rb" 2>/dev/null || true
 chmod 640 "$APP/.env.rb"
 mv "$APP/.env.rb" "$APP/.env"
 
-echo "[4/4] Проверки"
+echo "[4/5] Повторная выгрузка (заявки, поступившие после первой)"
+pull
+
+echo "[5/5] Проверки"
 if grep -q -E '^(TELEGRAM_|HTTPS_PROXY|NODE_USE_ENV_PROXY)' "$APP/.env"; then echo "В .env остались настройки Telegram/прокси" >&2; exit 1; fi
 if grep -q 'api\.telegram\.org' "$APP/dist/index.js"; then echo "В коде остался адрес Telegram" >&2; exit 1; fi
-if [[ "$RESTART" == "1" ]]; then
-  systemctl restart "$SERVICE"; sleep 3; systemctl is-active "$SERVICE"
+
+trap - EXIT
+if [[ "$stopped" == "1" || "$RESTART" == "1" ]]; then
+  if command -v systemctl >/dev/null && systemctl list-unit-files "$SERVICE.service" >/dev/null 2>&1; then
+    systemctl start "$SERVICE"
+    stopped=0
+    sleep 3
+    systemctl is-active "$SERVICE"
+  fi
+fi
+if [[ -n "${START_CMD:-}" ]]; then
+  bash -c "$START_CMD"
 fi
 md5sum "$APP/dist/index.js"
 echo "Готово. Заявки читаются из SQLite. Прежняя (яндекс-)версия: $STATE"
