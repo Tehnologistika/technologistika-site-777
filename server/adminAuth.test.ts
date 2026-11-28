@@ -124,7 +124,6 @@ test("roles, CSRF, lockout, replay and audit", async () => {
       env: {
         ADMIN_TOKEN: "legacy-secret",
         ADMIN_LEGACY_TOKEN: "false",
-        TELEGRAM_NOTIFY: "false",
         AUDIT_IP_PEPPER: AUDIT_PEPPER,
       },
       policy: testPolicy,
@@ -407,7 +406,6 @@ test("IP rate limit and legacy token", async () => {
       env: {
         ADMIN_TOKEN: "legacy-secret",
         ADMIN_LEGACY_TOKEN: "true",
-        TELEGRAM_NOTIFY: "false",
         AUDIT_IP_PEPPER: AUDIT_PEPPER,
       },
       policy: tight,
@@ -492,7 +490,6 @@ test("owner enrolls from the CLI link and a session expires", async () => {
     env: {
       LEADS_DB_PATH: dbPath,
       SITE_DOMAIN: "example.test",
-      TELEGRAM_NOTIFY: "false",
     },
     stdout,
     stderr,
@@ -529,7 +526,6 @@ test("owner enrolls from the CLI link and a session expires", async () => {
     createApp({
       db,
       env: {
-        TELEGRAM_NOTIFY: "false",
         SITE_DOMAIN: "example.test",
         AUDIT_IP_PEPPER: AUDIT_PEPPER,
       },
