@@ -28,16 +28,12 @@ import {
   type ActiveSession,
 } from "./adminAuth.ts";
 import { adminPageHtml, setupPageHtml } from "./adminPage.ts";
-import {
-  bearerToken,
-  deleteLead,
-  leadsToCsv,
-  listLeads,
-  tokensMatch,
-} from "./leads.ts";
+import { bearerToken, leadsToCsv, tokensMatch } from "./leads.ts";
+import type { LeadStore } from "./leadStore.ts";
 
 export type AdminAppOptions = {
   db: DatabaseSync | null;
+  store?: LeadStore | null;
   env?: NodeJS.ProcessEnv;
   policy?: AuthPolicy;
   now?: () => Date;
@@ -49,6 +45,7 @@ export function registerAdmin(app: Express, options: AdminAppOptions): void {
   const policy = options.policy ?? PRODUCTION_POLICY;
   const now = () => options.now?.() ?? new Date();
   const db = options.db;
+  const store = options.store ?? null;
 
   app.get("/admin", (_req, res) => {
     sendHtml(res, adminPageHtml());
@@ -199,7 +196,7 @@ export function registerAdmin(app: Express, options: AdminAppOptions): void {
     });
   });
 
-  app.get("/api/admin/leads", (req, res) => {
+  app.get("/api/admin/leads", async (req, res) => {
     if (!prepare(res) || !dbReady(res, db)) return;
     const at = now();
     const ip = clientAddress(req.socket.remoteAddress, req.header("x-real-ip"));
@@ -210,7 +207,7 @@ export function registerAdmin(app: Express, options: AdminAppOptions): void {
     );
     if (session) {
       try {
-        const leads = listLeads(db);
+        const leads = await storeReady(store).list();
         writeAudit(db, {
           at,
           actorId: session.userId,
@@ -229,7 +226,7 @@ export function registerAdmin(app: Express, options: AdminAppOptions): void {
     }
     if (legacyAllowed(req, env)) {
       try {
-        const leads = listLeads(db);
+        const leads = await storeReady(store).list();
         writeAudit(db, {
           at,
           actorId: null,
@@ -249,7 +246,7 @@ export function registerAdmin(app: Express, options: AdminAppOptions): void {
     return res.status(401).json({ ok: false, error: "Нужно войти." });
   });
 
-  app.delete("/api/admin/leads/:publicId", (req, res) => {
+  app.delete("/api/admin/leads/:publicId", async (req, res) => {
     if (!prepare(res) || !allowMutation(req, res) || !dbReady(res, db)) return;
     const at = now();
     const session = readSession(
@@ -262,7 +259,7 @@ export function registerAdmin(app: Express, options: AdminAppOptions): void {
     if (!csrfOk(req, res, session) || !ownerOnly(res, session)) return;
     const publicId = one(req.params.publicId);
     try {
-      const removed = deleteLead(db, publicId);
+      const removed = await storeReady(store).remove(publicId);
       if (!removed)
         return res.status(404).json({ ok: false, error: "Заявка не найдена." });
       writeAudit(db, {
@@ -282,7 +279,7 @@ export function registerAdmin(app: Express, options: AdminAppOptions): void {
     }
   });
 
-  app.post("/api/admin/leads/export", (req, res) => {
+  app.post("/api/admin/leads/export", async (req, res) => {
     if (!prepare(res) || !allowMutation(req, res) || !dbReady(res, db)) return;
     const at = now();
     const session = readSession(
@@ -294,7 +291,7 @@ export function registerAdmin(app: Express, options: AdminAppOptions): void {
       return res.status(401).json({ ok: false, error: "Нужно войти." });
     if (!csrfOk(req, res, session) || !ownerOnly(res, session)) return;
     try {
-      const leads = listLeads(db);
+      const leads = await storeReady(store).list();
       writeAudit(db, {
         at,
         actorId: session.userId,
@@ -458,6 +455,11 @@ function allowMutation(req: Request, res: Response): boolean {
     return true;
   res.status(403).json({ ok: false, error: "Запрос отклонён." });
   return false;
+}
+
+function storeReady(store: LeadStore | null): LeadStore {
+  if (!store) throw new Error("lead store unavailable");
+  return store;
 }
 
 function dbReady(res: Response, db: DatabaseSync | null): db is DatabaseSync {

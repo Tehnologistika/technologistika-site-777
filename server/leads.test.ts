@@ -5,12 +5,10 @@ import path from "node:path";
 import { PDN } from "../shared/pdn.ts";
 import {
   listLeads,
-  notifyTelegram,
   openLeadsDb,
   parseLeadBody,
   purgeExpired,
   saveLead,
-  telegramEnabled,
 } from "./leads.ts";
 
 const db = openLeadsDb(path.join(mkdtempSync(path.join(tmpdir(), "leads-")), "leads.sqlite"));
@@ -47,33 +45,6 @@ assert.equal(row.consentText, PDN.consentCheckboxText);
 assert.equal(row.consentTextVersion, PDN.consentCheckboxVersion);
 assert.equal(row.consentAt, "2026-11-17T12:00:00.000Z");
 assert.equal(row.policyVersion, PDN.policyVersion);
-
-assert.equal(telegramEnabled({ TELEGRAM_NOTIFY: "false" }), false);
-assert.equal(telegramEnabled({}), false);
-
-let calls = 0;
-const skipped = await notifyTelegram(publicId, { TELEGRAM_NOTIFY: "false", TELEGRAM_BOT_TOKEN: "secret" }, async () => {
-  calls += 1;
-  throw new Error("telegram must not be called");
-});
-assert.equal(skipped, "skipped");
-assert.equal(calls, 0);
-
-let sentBody = "";
-const sent = await notifyTelegram(
-  publicId,
-  { TELEGRAM_NOTIFY: "true", TELEGRAM_BOT_TOKEN: "123:ABC", TELEGRAM_LEADS_CHAT_ID: "1" },
-  async (_url, init) => {
-    sentBody = String(init?.body ?? "");
-    return new Response("ok", { status: 200 });
-  },
-);
-assert.equal(sent, "sent");
-const payload = JSON.parse(sentBody) as { text: string };
-assert.equal(payload.text, "Новая заявка №T-0001, откройте админку");
-for (const secret of ["Иван", "916", "Москва", "Казань", "Camry", "Позвоните"]) {
-  assert.equal(payload.text.includes(secret), false, secret);
-}
 
 const removed = purgeExpired(db, 183, new Date("2027-06-01T00:00:00.000Z"));
 assert.equal(removed, 1);
